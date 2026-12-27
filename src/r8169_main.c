@@ -479,6 +479,7 @@ enum rtl8125_registers {
 #define RX_FETCH_DFLT_8125	(8 << 27)
 
 #define TDFNR_8127	0x57
+#define INT_MITI_TX_Q0_8127	0x0a02
 
 enum rtl_register_content {
 	/* InterruptStatusBits */
@@ -4579,6 +4580,11 @@ static void rtl_hw_start_8125(struct rtl8169_private *tp)
 			RTL_W32(tp, i, 0);
 		if (tp->mac_version == RTL_GIGA_MAC_VER_80)
 			RTL_W16(tp, INT_CFG1_8125, 0x0000);
+		/* Delay Tx interrupts, value from r8127. Needs the per-queue
+		 * interrupt mapping. Rx is left to NAPI.
+		 */
+		if (tp->irq_nvecs > 1)
+			RTL_W8(tp, INT_MITI_TX_Q0_8127, 0x13);
 		break;
 	case RTL_GIGA_MAC_VER_63:
 	case RTL_GIGA_MAC_VER_70:
