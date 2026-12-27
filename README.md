@@ -1,0 +1,55 @@
+# r8169 for the Realtek RTL8127ATF (10GbE SFP+)
+
+Patched Linux `r8169` driver for the fibre version of the RTL8127: PCI ID `10ec:8127`, revision `08`.
+Based on the driver in Proxmox kernel `7.0.14-36-pve`.
+
+The stock driver sets this card up like the copper RTL8127A. This version uses the fibre microcode and
+settings from Realtek's own `r8127` driver (11.017.02). The aim is to make PCIe ASPM L1 usable, so the CPU
+can reach deep package sleep states.
+
+> **Experimental.** Tested on one machine, and long-term stability with L1 enabled is not proven yet. Others
+> have reported lost links and system hangs with L1 on this chip. Have another way into the machine.
+
+## Changes
+
+- Fibre MAC microcode, loaded from `rtl_nic/rtl8127atf-1.fw`. Without that file the driver uses the stock firmware.
+- PCIe PHY values, SerDes reset, Rx FIFO thresholds, Rx DMA burst and read request size as in `r8127`.
+- PCIe receive FIFO protection off at 5G and 10G.
+- Chip reset on every link-up, and no runtime suspend while the interface is up.
+- L1 stays off by default, but `link/l1_aspm` can turn it on even if the BIOS left it off.
+- Realtek's LTR latency fix (netdev, 2026-12-18), and no TSO on the RTL8127A.
+
+There is one commit per change on top of the unmodified driver.
+
+## Build
+
+Needs the headers of the target kernel. The source follows the 7.0 kernel series and may not build on others.
+
+```sh
+make
+```
+
+## Try it
+
+This replaces the running network driver, so the link drops for a moment. Nothing is installed for boot: a
+reboot brings the stock driver back.
+
+```sh
+cp firmware/rtl8127atf-1.fw /lib/firmware/rtl_nic/
+rmmod r8169 && insmod ./r8169.ko
+```
+
+`ethtool -i <interface>` should then show firmware `rtl8127atf-1_0.0.1`. Bridges and addresses on the
+interface have to be set up again, for example with `ifreload -a`.
+
+To allow L1, write the setting and read it back:
+
+```sh
+echo 1 > /sys/bus/pci/devices/<address>/link/l1_aspm
+cat /sys/bus/pci/devices/<address>/link/l1_aspm
+```
+
+## License
+
+The driver is GPL-2.0-only, like the kernel. The firmware file combines the PHY part of `rtl8127a-1.fw` from
+linux-firmware with the MAC microcode from Realtek's GPL `r8127` driver; see `firmware/LICENSE`.
