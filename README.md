@@ -28,6 +28,9 @@ can reach deep package sleep states.
 - Checksum offload and TSO with Realtek's new Tx descriptor format (netdev, 2026-12-18), also on interfaces with a
   jumbo MTU and for bridged guest traffic. Off by default.
 - 1024 Tx and Rx descriptors, and the Tx descriptor fetch number from `r8127`.
+- Up to 8 receive queues, spread over the CPU cores (mainline commits from October 2026, ported to 7.0). On the test
+  machine this ended short bursts of missed packets when receiving at close to line rate.
+- Delayed Tx interrupts with the value from `r8127`, for less CPU load when sending.
 
 There is one commit per change on top of the unmodified driver.
 
