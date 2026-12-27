@@ -65,6 +65,7 @@
 #define FIRMWARE_8126A_2	"rtl_nic/rtl8126a-2.fw"
 #define FIRMWARE_8126A_3	"rtl_nic/rtl8126a-3.fw"
 #define FIRMWARE_8127A_1	"rtl_nic/rtl8127a-1.fw"
+#define FIRMWARE_8127ATF_1	"rtl_nic/rtl8127atf-1.fw"
 
 #define TX_DMA_BURST	7	/* Maximum PCI burst, '7' is unlimited */
 #define InterFrameGap	0x03	/* 3 means InterFrameGap = the shortest one */
@@ -441,6 +442,9 @@ enum rtl8125_registers {
 	RSS_CTRL_8125		= 0x4500,
 	Q_NUM_CTRL_8125		= 0x4800,
 	EEE_TXIDLE_TIMER_8125	= 0x6048,
+
+	RADMFIFO_PROTECT_8127	= 0x0402,
+#define RADMFIFO_PROTECT_ON		0x2001
 };
 
 #define LEDSEL_MASK_8125	0x23f
@@ -807,6 +811,8 @@ MODULE_FIRMWARE(FIRMWARE_9151A_1);
 MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
+MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
+MODULE_VERSION("7.0.14-36-rtl8127atf.1");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -1707,9 +1713,28 @@ static void rtl8169_irq_mask_and_ack(struct rtl8169_private *tp)
 	rtl_pci_commit(tp);
 }
 
+/* r8127: rtl8127_set_radm_fifo_prot() - off at 5G/10G, on for lower speeds,
+ * without link and before power-down. The chip default is on.
+ */
+static void rtl8127_set_radm_fifo_prot(struct rtl8169_private *tp, bool enable)
+{
+	if (tp->mac_version == RTL_GIGA_MAC_VER_80)
+		RTL_W16(tp, RADMFIFO_PROTECT_8127,
+			enable ? RADMFIFO_PROTECT_ON : 0);
+}
+
+static bool rtl8127_radm_fifo_prot_needed(struct rtl8169_private *tp)
+{
+	struct phy_device *phydev = tp->phydev;
+
+	return !phydev->link || phydev->speed < SPEED_5000;
+}
+
 static void rtl_link_chg_patch(struct rtl8169_private *tp)
 {
 	struct phy_device *phydev = tp->phydev;
+
+	rtl8127_set_radm_fifo_prot(tp, rtl8127_radm_fifo_prot_needed(tp));
 
 	if (tp->mac_version == RTL_GIGA_MAC_VER_34 ||
 	    tp->mac_version == RTL_GIGA_MAC_VER_38) {
@@ -2573,8 +2598,19 @@ static void rtl_schedule_task(struct rtl8169_private *tp, enum rtl_flag flag)
 		clear_bit(flag, tp->wk.flags);
 }
 
+static void rtl_hw_aspm_clkreq_enable(struct rtl8169_private *tp, bool enable);
+
 static void rtl8169_init_phy(struct rtl8169_private *tp)
 {
+	/* r8127 blocks ASPM/CLKREQ while the MAC microcode is replaced;
+	 * rtl_hw_start() enables it again.
+	 */
+	if (tp->mac_version == RTL_GIGA_MAC_VER_80) {
+		rtl_unlock_config_regs(tp);
+		rtl_hw_aspm_clkreq_enable(tp, false);
+		rtl_lock_config_regs(tp);
+	}
+
 	r8169_hw_phy_config(tp, tp->phydev, tp->mac_version);
 
 	if (tp->mac_version <= RTL_GIGA_MAC_VER_06) {
@@ -4020,6 +4056,16 @@ static void rtl_hw_start_8127a(struct rtl8169_private *tp)
 {
 	rtl_set_def_aspm_entry_latency(tp);
 	rtl_hw_start_8125_common(tp);
+
+	/* r8127: rtl8127_set_pfm_patch(tp, 0) for the fibre card */
+	if (tp->sfp_mode) {
+		r8168_mac_ocp_modify(tp, 0xd3f0, BIT(0), 0);
+		r8168_mac_ocp_modify(tp, 0xd3f2, BIT(0), 0);
+		r8168_mac_ocp_modify(tp, 0xe85a, BIT(6), 0);
+		r8168_mac_ocp_modify(tp, 0xdc42, BIT(3), 0);
+	}
+
+	rtl8127_set_radm_fifo_prot(tp, rtl8127_radm_fifo_prot_needed(tp));
 }
 
 static void rtl_hw_config(struct rtl8169_private *tp)
@@ -5064,6 +5110,7 @@ static void rtl8169_down(struct rtl8169_private *tp)
 
 	rtl8169_cleanup(tp);
 	rtl_disable_exit_l1(tp);
+	rtl8127_set_radm_fifo_prot(tp, true);
 	rtl_prepare_power_down(tp);
 
 	if (tp->dash_type != RTL_DASH_NONE && !tp->saved_wolopts)
@@ -5768,6 +5815,10 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		if ((data & 0xff) == 0x07)
 			tp->sfp_mode = true;
 	}
+
+	if (tp->mac_version == RTL_GIGA_MAC_VER_80 && tp->sfp_mode &&
+	    pdev->revision == 0x08)
+		tp->fw_name = FIRMWARE_8127ATF_1;
 
 	tp->dash_type = rtl_get_dash_type(tp);
 	tp->dash_enabled = rtl_dash_is_enabled(tp);

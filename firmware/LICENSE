@@ -1,0 +1,13 @@
+rtl8127atf-1.fw combines two parts.
+
+1. PHY part: copied unchanged from rtl_nic/rtl8127a-1.fw (version 0.0.5) in linux-firmware, under this notice:
+
+Copyright © 2011-2013, Realtek Semiconductor Corporation
+
+Permission is hereby granted for the distribution of this firmware
+data in hexadecimal or equivalent format, provided this copyright
+notice is accompanying it.
+
+2. MAC microcode: the data in _rtl8127_set_mac_mcu_8127afa_1() of Realtek's r8127 driver 11.017.02,
+   Copyright(c) 2026 Realtek Semiconductor Corp., licensed under the GNU General Public License,
+   version 2 or (at your option) any later version. See ../LICENSE for version 2.
