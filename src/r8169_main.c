@@ -824,7 +824,7 @@ MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
 MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
-MODULE_VERSION("7.0.14-36-rtl8127atf.4");
+MODULE_VERSION("7.0.14-36-rtl8127atf.5");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -6034,14 +6034,13 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	if (rtl_is_8127atf(tp)) {
 		tp->fw_name = FIRMWARE_8127ATF_1;
-		/* L1 stays off (disabled above), but link/l1_aspm, l1_1_aspm
-		 * and l1_2_aspm can turn it on even if the BIOS left it off for
-		 * this slot. Clock PM has to be named, or it gets switched off.
+		/* L1 stays off (disabled above), but link/l1_aspm can turn it
+		 * on even if the BIOS left it off for this slot. Not L1.1/L1.2:
+		 * with them the chip drops off the bus. Clock PM has to be
+		 * named, or it gets switched off.
 		 */
 		if (tp->aspm_manageable)
 			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1 |
-					      PCIE_LINK_STATE_L1_1 |
-					      PCIE_LINK_STATE_L1_2 |
 					      PCIE_LINK_STATE_CLKPM);
 	}
 
