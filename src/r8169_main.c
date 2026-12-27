@@ -2772,10 +2772,21 @@ static void rtl_request_firmware(struct rtl8169_private *tp)
 	rtl_fw->fw_name = tp->fw_name;
 	rtl_fw->dev = tp_to_dev(tp);
 
-	if (rtl_fw_request_firmware(rtl_fw))
-		kfree(rtl_fw);
-	else
+	if (!rtl_fw_request_firmware(rtl_fw)) {
 		tp->rtl_fw = rtl_fw;
+		return;
+	}
+
+	/* Without the fibre firmware file, behave like the stock driver */
+	if (!strcmp(tp->fw_name, FIRMWARE_8127ATF_1)) {
+		rtl_fw->fw_name = FIRMWARE_8127A_1;
+		if (!rtl_fw_request_firmware(rtl_fw)) {
+			tp->rtl_fw = rtl_fw;
+			return;
+		}
+	}
+
+	kfree(rtl_fw);
 }
 
 static void rtl_rx_close(struct rtl8169_private *tp)
@@ -5337,6 +5348,10 @@ static int rtl8169_runtime_idle(struct device *device)
 	struct rtl8169_private *tp = dev_get_drvdata(device);
 
 	if (tp->dash_enabled)
+		return -EBUSY;
+
+	/* Don't depend on a PHY wake-up event to get a fibre link back */
+	if (tp->sfp_mode && netif_running(tp->dev))
 		return -EBUSY;
 
 	if (!netif_running(tp->dev) || !netif_carrier_ok(tp->dev))
