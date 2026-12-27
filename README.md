@@ -16,8 +16,11 @@ can reach deep package sleep states.
 - PCIe PHY values, SerDes reset, Rx FIFO thresholds, Rx DMA burst and read request size as in `r8127`.
 - PCIe receive FIFO protection off at 5G and 10G.
 - Chip reset on every link-up, and no runtime suspend while the interface is up.
-- L1 stays off by default, but `link/l1_aspm` can turn it on even if the BIOS left it off.
-- Realtek's LTR latency fix (netdev, 2026-12-18), and no TSO on the RTL8127A.
+- L1 stays off by default, but `link/l1_aspm`, `l1_1_aspm` and `l1_2_aspm` can turn it on even if the BIOS left it off.
+- Realtek's LTR latency fix (netdev, 2026-12-18).
+- Checksum offload and TSO with Realtek's new Tx descriptor format (netdev, 2026-12-18), also on interfaces with a
+  jumbo MTU and for bridged guest traffic. Off by default.
+- 1024 Tx and Rx descriptors, and the Tx descriptor fetch number from `r8127`.
 
 There is one commit per change on top of the unmodified driver.
 
@@ -47,6 +50,12 @@ To allow L1, write the setting and read it back:
 ```sh
 echo 1 > /sys/bus/pci/devices/<address>/link/l1_aspm
 cat /sys/bus/pci/devices/<address>/link/l1_aspm
+```
+
+To use checksum offload and TSO:
+
+```sh
+ethtool -K <interface> tx on tso on
 ```
 
 ## License
