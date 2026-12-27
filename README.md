@@ -10,9 +10,9 @@ can reach deep package sleep states.
 > **Experimental.** Tested on one machine, and long-term stability with L1 enabled is not proven yet. Others
 > have reported lost links and system hangs with L1 on this chip. Have another way into the machine.
 
-> **Do not enable L1.1 or L1.2** (`link/l1_1_aspm`, `link/l1_2_aspm`, or the `powersupersave` ASPM policy). On the
-> test machine the card dropped off the PCIe bus within a second. Reloading the driver did not bring it back, a
-> reboot did. Plain L1 (`link/l1_aspm`) was not affected.
+> **L1.1 and L1.2 do not work.** On the test machine the card dropped off the PCIe bus within a second of turning them
+> on. Reloading the driver did not bring it back, a reboot did. This driver keeps them off with the kernel's default
+> ASPM policy; do not turn them on with another policy. Plain L1 (`link/l1_aspm`) was not affected.
 
 ## Changes
 
