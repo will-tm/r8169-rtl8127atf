@@ -285,6 +285,7 @@ enum rtl_registers {
 #define	RXCFG_DMA_SHIFT			8
 					/* Unlimited maximum PCI burst. */
 #define	RX_DMA_BURST			(7 << RXCFG_DMA_SHIFT)
+#define	RX_DMA_BURST_512		(5 << RXCFG_DMA_SHIFT)
 
 	Cfg9346		= 0x50,
 	Config0		= 0x51,
@@ -812,7 +813,7 @@ MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
 MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
-MODULE_VERSION("7.0.14-36-rtl8127atf.1");
+MODULE_VERSION("7.0.14-36-rtl8127atf.2");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -1191,8 +1192,56 @@ static void r8168_mac_ocp_modify(struct rtl8169_private *tp, u32 reg, u16 mask,
 	raw_spin_unlock_irqrestore(&tp->mac_ocp_lock, flags);
 }
 
+/* Fibre version of the RTL8127A: package type 0x07, PCI revision 0x08.
+ * Everything keyed on this follows Realtek's r8127 11.017.02.
+ */
+static bool rtl_is_8127atf(struct rtl8169_private *tp)
+{
+	return tp->mac_version == RTL_GIGA_MAC_VER_80 && tp->sfp_mode &&
+	       tp->pci_dev->revision == 0x08;
+}
+
+DECLARE_RTL_COND(rtl8127_sds_cond)
+{
+	return RTL_R16(tp, 0x2348) & BIT(0);
+}
+
+static void rtl8127_sds_modify(struct rtl8169_private *tp, u16 page, u16 reg,
+			       u16 mask, u16 set)
+{
+	u16 addr = page << 5 | reg, val;
+
+	RTL_W16(tp, 0x234a, addr);
+	RTL_W16(tp, 0x2348, BIT(0));
+	if (!rtl_loop_wait_low(tp, &rtl8127_sds_cond, 1, 100))
+		return;
+	val = RTL_R16(tp, 0x234e);
+
+	RTL_W16(tp, 0x234c, (val & ~mask) | set);
+	RTL_W16(tp, 0x234a, addr);
+	RTL_W16(tp, 0x2348, BIT(0) | BIT(1));
+	rtl_loop_wait_low(tp, &rtl8127_sds_cond, 1, 100);
+}
+
+static void rtl8127atf_sds_phy_reset(struct rtl8169_private *tp)
+{
+	r8168_mac_ocp_modify(tp, 0xc3fa, BIT(4), 0);
+	udelay(1);
+	RTL_W16(tp, 0x233a, 0x801f);
+	udelay(5);
+	r8168_mac_ocp_modify(tp, 0xc3fa, 0, BIT(4));
+	RTL_W8(tp, 0x2400, RTL_R8(tp, 0x2400) | BIT(3));
+	RTL_W8(tp, 0x2350, RTL_R8(tp, 0x2350) | BIT(0));
+	udelay(10);
+}
+
 static void r8127_sfp_sds_phy_reset(struct rtl8169_private *tp)
 {
+	if (rtl_is_8127atf(tp)) {
+		rtl8127atf_sds_phy_reset(tp);
+		return;
+	}
+
 	RTL_W8(tp, 0x2350, RTL_R8(tp, 0x2350) & ~BIT(0));
 	udelay(1);
 
@@ -1204,6 +1253,20 @@ static void r8127_sfp_sds_phy_reset(struct rtl8169_private *tp)
 static void r8127_sfp_init_10g(struct rtl8169_private *tp)
 {
 	int val;
+
+	if (rtl_is_8127atf(tp)) {
+		val = r8168_phy_ocp_read(tp, 0xbf8a);
+		r8168_phy_ocp_write(tp, 0xbf8a, (val & ~0xfc00) | 0x2000);
+		val = r8168_phy_ocp_read(tp, 0xbf88);
+		r8168_phy_ocp_write(tp, 0xbf88, val | BIT(2));
+		val = r8168_phy_ocp_read(tp, 0xbf06);
+		r8168_phy_ocp_write(tp, 0xbf06, val | BIT(1) | BIT(0));
+
+		/* notice a removed module, leave 1G mode */
+		RTL_W16(tp, 0x2400, RTL_R16(tp, 0x2400) | BIT(13));
+		rtl8127_sds_modify(tp, 1, 31, BIT(3), 0);
+		rtl8127_sds_modify(tp, 2, 0, BIT(13) | BIT(12), BIT(6));
+	}
 
 	r8127_sfp_sds_phy_reset(tp);
 
@@ -2683,8 +2746,8 @@ static void rtl_init_rxcfg(struct rtl8169_private *tp)
 		RTL_W32(tp, RxConfig, RX_FETCH_DFLT_8125 | RX_DMA_BURST);
 		break;
 	case RTL_GIGA_MAC_VER_63 ... RTL_GIGA_MAC_VER_LAST:
-		RTL_W32(tp, RxConfig, RX_FETCH_DFLT_8125 | RX_DMA_BURST |
-			RX_PAUSE_SLOT_ON);
+		RTL_W32(tp, RxConfig, RX_FETCH_DFLT_8125 | RX_PAUSE_SLOT_ON |
+			(rtl_is_8127atf(tp) ? RX_DMA_BURST_512 : RX_DMA_BURST));
 		break;
 	default:
 		RTL_W32(tp, RxConfig, RX128_INT_EN | RX_DMA_BURST);
@@ -2705,6 +2768,8 @@ static void rtl_jumbo_config(struct rtl8169_private *tp)
 	if (jumbo && tp->mac_version >= RTL_GIGA_MAC_VER_17 &&
 	    tp->mac_version <= RTL_GIGA_MAC_VER_26)
 		readrq = 512;
+	else if (rtl_is_8127atf(tp))
+		readrq = 2048;
 
 	rtl_unlock_config_regs(tp);
 	switch (tp->mac_version) {
@@ -3205,6 +3270,16 @@ static void rtl_enable_ltr(struct rtl8169_private *tp)
 	r8168_mac_ocp_modify(tp, LTR_OBFF_LOCK, 0x0003, LTR_OBFF_LOCK_EN);
 }
 
+static bool rtl_l1ss_enabled(struct rtl8169_private *tp)
+{
+	struct pci_dev *pdev = tp->pci_dev;
+	int pos = pci_find_ext_capability(pdev, PCI_EXT_CAP_ID_L1SS);
+	u32 ctl1;
+
+	return pos && !pci_read_config_dword(pdev, pos + PCI_L1SS_CTL1, &ctl1) &&
+	       ctl1 & PCI_L1SS_CTL1_L1SS_MASK;
+}
+
 static void rtl_hw_aspm_clkreq_enable(struct rtl8169_private *tp, bool enable)
 {
 	u8 val8;
@@ -3240,7 +3315,10 @@ static void rtl_hw_aspm_clkreq_enable(struct rtl8169_private *tp, bool enable)
 			/* reset ephy tx/rx disable timer */
 			r8168_mac_ocp_modify(tp, 0xe094, 0xff00, 0);
 			/* chip can trigger L1.2 */
-			r8168_mac_ocp_modify(tp, 0xe092, 0x00ff, BIT(2));
+			if (rtl_is_8127atf(tp) && !rtl_l1ss_enabled(tp))
+				r8168_mac_ocp_modify(tp, 0xe092, 0x00ff, 0);
+			else
+				r8168_mac_ocp_modify(tp, 0xe092, 0x00ff, BIT(2));
 			break;
 		default:
 			break;
@@ -4063,13 +4141,72 @@ static void rtl_hw_start_8126a(struct rtl8169_private *tp)
 	rtl_hw_start_8125_common(tp);
 }
 
+static void rtl8127_ephy_write(struct rtl8169_private *tp, u8 reg, u16 val)
+{
+	RTL_W32(tp, EPHYAR, EPHYAR_WRITE_CMD | val |
+		(reg & 0x7f) << EPHYAR_REG_SHIFT);
+	rtl_loop_wait_low(tp, &rtl_ephyar_cond, 10, 100);
+	udelay(10);
+}
+
+/* r8127: rtl8127_hw_ephy_config_8127_1(). Its 36 writes end up in these six
+ * registers, because only 7 address bits reach the chip.
+ */
+static void rtl8127atf_ephy_init(struct rtl8169_private *tp)
+{
+	rtl8127_ephy_write(tp, 0x7e, 0x8);	/* page */
+	rtl8127_ephy_write(tp, 0x08, 0x0064);
+	rtl8127_ephy_write(tp, 0x0c, 0x0f90);
+	rtl8127_ephy_write(tp, 0x0a, 0x0f98);
+	rtl8127_ephy_write(tp, 0x7e, 0x9);
+	rtl8127_ephy_write(tp, 0x20, 0x0080);
+	rtl8127_ephy_write(tp, 0x1e, 0x0140);
+	rtl8127_ephy_write(tp, 0x1c, 0x0140);
+	rtl8127_ephy_write(tp, 0x7e, 0x0);
+}
+
+/* What r8127 sets differently from rtl_hw_start_8125_common() */
+static void rtl8127atf_hw_config(struct rtl8169_private *tp)
+{
+	unsigned int mtu = tp->dev->mtu;
+
+	/* Rx FIFO near full / near empty */
+	if (mtu < 9500) {
+		r8168_mac_ocp_write(tp, 0xc0a6, (17171 + mtu) >> 4);
+		r8168_mac_ocp_write(tp, 0xc0aa, 0x2c4a);
+	} else {
+		r8168_mac_ocp_write(tp, 0xc0a6, (7671 + 2 * mtu) >> 4);
+		r8168_mac_ocp_write(tp, 0xc0aa, (190910 - mtu) >> 4);
+	}
+
+	r8168_mac_ocp_write(tp, 0xc0bc, 0x00ff);
+	r8168_mac_ocp_modify(tp, 0xc0b6, 0xfffe, 0);
+	r8168_mac_ocp_modify(tp, 0xe00c, BIT(12), 0);
+	r8168_mac_ocp_modify(tp, 0xc0c2, BIT(6), 0);
+	/* restart the MAC microcontroller */
+	r8168_mac_ocp_modify(tp, 0xc0b4, BIT(0), 0);
+	r8168_mac_ocp_modify(tp, 0xc0b4, 0, BIT(0));
+	r8168_mac_ocp_write(tp, 0xe0c0, 0x4400);
+	r8168_mac_ocp_modify(tp, 0xe052, BIT(7) | BIT(3), BIT(6) | BIT(5));
+	r8168_mac_ocp_modify(tp, 0xd430, 0x0fff, 0x045f);
+	r8168_mac_ocp_modify(tp, 0xe080, BIT(1), 0);
+	r8168_mac_ocp_modify(tp, 0xd40c, 0xe038, 0x8020);
+
+	RTL_W8(tp, DLLPR, (RTL_R8(tp, DLLPR) & ~BIT(3)) | PFM_EN | TX_10M_PS_EN);
+	RTL_W8(tp, 0xf2, RTL_R8(tp, 0xf2) | BIT(6));
+}
+
 static void rtl_hw_start_8127a(struct rtl8169_private *tp)
 {
 	rtl_set_def_aspm_entry_latency(tp);
+	if (rtl_is_8127atf(tp))
+		rtl8127atf_ephy_init(tp);
 	rtl_hw_start_8125_common(tp);
+	if (rtl_is_8127atf(tp))
+		rtl8127atf_hw_config(tp);
 
 	/* r8127: rtl8127_set_pfm_patch(tp, 0) for the fibre card */
-	if (tp->sfp_mode) {
+	if (rtl_is_8127atf(tp)) {
 		r8168_mac_ocp_modify(tp, 0xd3f0, BIT(0), 0);
 		r8168_mac_ocp_modify(tp, 0xd3f2, BIT(0), 0);
 		r8168_mac_ocp_modify(tp, 0xe85a, BIT(6), 0);
@@ -5071,6 +5208,9 @@ static void r8169_phylink_handler(struct net_device *ndev)
 
 	if (netif_carrier_ok(ndev)) {
 		rtl_link_chg_patch(tp);
+		/* r8127 resets and sets up the chip again on every link-up */
+		if (rtl_is_8127atf(tp))
+			rtl_schedule_task(tp, RTL_FLAG_TASK_RESET_PENDING);
 		rtl_enable_tx_lpi(tp, tp->phydev->enable_tx_lpi);
 		pm_request_resume(d);
 	} else {
@@ -5831,9 +5971,14 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 			tp->sfp_mode = true;
 	}
 
-	if (tp->mac_version == RTL_GIGA_MAC_VER_80 && tp->sfp_mode &&
-	    pdev->revision == 0x08)
+	if (rtl_is_8127atf(tp)) {
 		tp->fw_name = FIRMWARE_8127ATF_1;
+		/* L1 stays off (disabled above), but link/l1_aspm can turn it
+		 * on even if the BIOS left it off for this slot.
+		 */
+		if (tp->aspm_manageable)
+			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1);
+	}
 
 	tp->dash_type = rtl_get_dash_type(tp);
 	tp->dash_enabled = rtl_dash_is_enabled(tp);
