@@ -1840,7 +1840,10 @@ static netdev_features_t rtl8169_fix_features(struct net_device *dev,
 {
 	struct rtl8169_private *tp = netdev_priv(dev);
 
-	if (dev->mtu > TD_MSS_MAX)
+	/* Realtek: TSO with the legacy Tx descriptor format can hang the
+	 * whole system on RTL8127A. MTU 9000 already implies this.
+	 */
+	if (dev->mtu > TD_MSS_MAX || tp->mac_version == RTL_GIGA_MAC_VER_80)
 		features &= ~NETIF_F_ALL_TSO;
 
 	if (dev->mtu > ETH_DATA_LEN &&
