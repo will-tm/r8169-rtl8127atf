@@ -456,6 +456,8 @@ enum rtl8125_registers {
 
 #define RX_FETCH_DFLT_8125	(8 << 27)
 
+#define TDFNR_8127	0x57
+
 enum rtl_register_content {
 	/* InterruptStatusBits */
 	SYSErr		= 0x8000,
@@ -822,7 +824,7 @@ MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
 MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
-MODULE_VERSION("7.0.14-36-rtl8127atf.3");
+MODULE_VERSION("7.0.14-36-rtl8127atf.4");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -4218,6 +4220,9 @@ static void rtl_hw_start_8127a(struct rtl8169_private *tp)
 
 	/* select RTL8127a new TX desc format */
 	r8168_mac_ocp_modify(tp, 0xeb58, 0x0003, 0x0002);
+
+	/* Tx descriptor fetch number, value from r8127 */
+	RTL_W8(tp, TDFNR_8127, 0x10);
 
 	if (rtl_is_8127atf(tp))
 		rtl8127atf_hw_config(tp);
