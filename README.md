@@ -14,6 +14,9 @@ can reach deep package sleep states.
 > on. Reloading the driver did not bring it back, a reboot did. This driver keeps them off with the kernel's default
 > ASPM policy; do not turn them on with another policy. Plain L1 (`link/l1_aspm`) was not affected.
 
+> **Keep clock power management off while L1 is on** (`link/clkpm`, the default here). With both on, the card lost
+> received packets and receiving fell from 8.7 to 2.7 Gbit/s on the test machine.
+
 ## Changes
 
 - Fibre MAC microcode, loaded from `rtl_nic/rtl8127atf-1.fw`. Without that file the driver uses the stock firmware.
