@@ -824,7 +824,7 @@ MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
 MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
-MODULE_VERSION("7.0.14-36-rtl8127atf.5");
+MODULE_VERSION("7.0.14-36-rtl8127atf.6");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -6036,12 +6036,12 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		tp->fw_name = FIRMWARE_8127ATF_1;
 		/* L1 stays off (disabled above), but link/l1_aspm can turn it
 		 * on even if the BIOS left it off for this slot. Not L1.1/L1.2:
-		 * with them the chip drops off the bus. Clock PM has to be
-		 * named, or it gets switched off.
+		 * with them the chip drops off the bus. Not naming clock PM
+		 * switches it off on purpose: it makes leaving L1 so slow that
+		 * the Rx FIFO overflows.
 		 */
 		if (tp->aspm_manageable)
-			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1 |
-					      PCIE_LINK_STATE_CLKPM);
+			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1);
 	}
 
 	tp->dash_type = rtl_get_dash_type(tp);
