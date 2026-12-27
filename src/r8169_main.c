@@ -656,6 +656,7 @@ enum rtl_rx_desc_bit {
 #define RTL_GSO_MAX_SEGS_V1	24
 #define RTL_GSO_MAX_SIZE_V2	64000
 #define RTL_GSO_MAX_SEGS_V2	64
+#define RTL_GSO_MAX_SIZE_V3	GSO_LEGACY_MAX_SIZE
 
 struct TxDesc {
 	__le32 opts1;
@@ -6091,8 +6092,15 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	if (rtl_chip_supports_csum_v2(tp)) {
 		dev->hw_features |= NETIF_F_SG | NETIF_F_TSO | NETIF_F_TSO6;
-		netif_set_tso_max_size(dev, RTL_GSO_MAX_SIZE_V2);
+		if (tp->mac_version != RTL_GIGA_MAC_VER_80)
+			netif_set_tso_max_size(dev, RTL_GSO_MAX_SIZE_V2);
 		netif_set_tso_max_segs(dev, RTL_GSO_MAX_SEGS_V2);
+		/* veth uses chunks of up to 64K. With a lower limit here, all
+		 * bridged guest traffic is segmented in software. r8127 allows
+		 * 256000 bytes.
+		 */
+		if (tp->mac_version == RTL_GIGA_MAC_VER_80)
+			netif_set_tso_max_size(dev, RTL_GSO_MAX_SIZE_V3);
 	} else {
 		dev->hw_features |= NETIF_F_SG | NETIF_F_TSO;
 		netif_set_tso_max_size(dev, RTL_GSO_MAX_SIZE_V1);
