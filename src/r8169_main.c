@@ -1936,10 +1936,14 @@ static netdev_features_t rtl8169_fix_features(struct net_device *dev,
 {
 	struct rtl8169_private *tp = netdev_priv(dev);
 
-	/* Realtek: TSO with the legacy Tx descriptor format can hang the
-	 * whole system on RTL8127A. MTU 9000 already implies this.
+	/* RTL8127A has no MTU limit for Tx offloads (like r8127). The segment
+	 * size limit is checked per packet in rtl8169_features_check(), so a
+	 * bridge with a jumbo MTU can offload the 1500 byte traffic of guests.
 	 */
-	if (dev->mtu > TD_MSS_MAX || tp->mac_version == RTL_GIGA_MAC_VER_80)
+	if (tp->mac_version == RTL_GIGA_MAC_VER_80)
+		return features;
+
+	if (dev->mtu > TD_MSS_MAX)
 		features &= ~NETIF_F_ALL_TSO;
 
 	if (dev->mtu > ETH_DATA_LEN &&
@@ -6105,6 +6109,10 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 	if (tp->mac_version >= RTL_GIGA_MAC_VER_46 &&
 	    tp->mac_version != RTL_GIGA_MAC_VER_61)
 		dev->features |= dev->hw_features;
+
+	/* Off by default, "ethtool -K <if> tx on tso on" turns them on */
+	if (tp->mac_version == RTL_GIGA_MAC_VER_80)
+		dev->features &= ~(NETIF_F_CSUM_MASK | NETIF_F_ALL_TSO);
 
 	dev->hw_features |= NETIF_F_RXALL;
 	dev->hw_features |= NETIF_F_RXFCS;
