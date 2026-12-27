@@ -10,13 +10,17 @@ can reach deep package sleep states.
 > **Experimental.** Tested on one machine, and long-term stability with L1 enabled is not proven yet. Others
 > have reported lost links and system hangs with L1 on this chip. Have another way into the machine.
 
+> **Do not enable L1.1 or L1.2** (`link/l1_1_aspm`, `link/l1_2_aspm`, or the `powersupersave` ASPM policy). On the
+> test machine the card dropped off the PCIe bus within a second. Reloading the driver did not bring it back, a
+> reboot did. Plain L1 (`link/l1_aspm`) was not affected.
+
 ## Changes
 
 - Fibre MAC microcode, loaded from `rtl_nic/rtl8127atf-1.fw`. Without that file the driver uses the stock firmware.
 - PCIe PHY values, SerDes reset, Rx FIFO thresholds, Rx DMA burst and read request size as in `r8127`.
 - PCIe receive FIFO protection off at 5G and 10G.
 - Chip reset on every link-up, and no runtime suspend while the interface is up.
-- L1 stays off by default, but `link/l1_aspm`, `l1_1_aspm` and `l1_2_aspm` can turn it on even if the BIOS left it off.
+- L1 stays off by default, but `link/l1_aspm` can turn it on even if the BIOS left it off.
 - Realtek's LTR latency fix (netdev, 2026-12-18).
 - Checksum offload and TSO with Realtek's new Tx descriptor format (netdev, 2026-12-18), also on interfaces with a
   jumbo MTU and for bridged guest traffic. Off by default.
