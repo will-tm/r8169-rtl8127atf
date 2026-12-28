@@ -882,6 +882,14 @@ struct rtl8169_private {
 	struct r8169_led_classdev *leds;
 
 	u32 ocp_base;
+
+	/* RTL8127ATF: no L1 while traffic flows, see rtl_l1_busy() */
+	spinlock_t l1_lock;		/* protects l1_managed and l1_held */
+	struct timer_list l1_timer;
+	unsigned long l1_window;	/* start of the count while L1 is allowed */
+	atomic_t l1_pkts;
+	bool l1_managed;
+	bool l1_held;
 };
 
 typedef void (*rtl_generic_fct)(struct rtl8169_private *tp);
@@ -919,7 +927,7 @@ MODULE_FIRMWARE(FIRMWARE_8126A_2);
 MODULE_FIRMWARE(FIRMWARE_8126A_3);
 MODULE_FIRMWARE(FIRMWARE_8127A_1);
 MODULE_FIRMWARE(FIRMWARE_8127ATF_1);
-MODULE_VERSION("7.0.14-36-rtl8127atf.7");
+MODULE_VERSION("7.0.14-36-rtl8127atf.13");
 
 static inline struct device *tp_to_dev(struct rtl8169_private *tp)
 {
@@ -3540,6 +3548,115 @@ static bool rtl_l1ss_enabled(struct rtl8169_private *tp)
 	       ctl1 & PCI_L1SS_CTL1_L1SS_MASK;
 }
 
+/* Leaving L1.1 takes longer than the Rx FIFO can buffer at 10G, and the chip
+ * enters it in the gaps between packets. So keep the link out of L1 while there
+ * is traffic. Only the endpoint asks for L1 entry, clearing its own enable bit
+ * is enough, and unlike the ASPM core this can be done in softirq context.
+ */
+#define RTL_L1_BUSY_MS		10
+#define RTL_L1_BUSY_POLL	4	/* packets in one poll: a burst */
+#define RTL_L1_BUSY_PKTS	64	/* packets in RTL_L1_BUSY_MS: a stream */
+#define RTL_L1_IDLE_PKTS	16	/* fewer in RTL_L1_BUSY_MS: allow L1 again */
+
+static void rtl_l1_allow(struct rtl8169_private *tp)
+{
+	struct pci_dev *pdev = tp->pci_dev, *bridge = pci_upstream_bridge(pdev);
+	u16 ctl;
+
+	/* L1 may have been switched off meanwhile (sysfs, Tx timeout). The
+	 * upstream port still has the state the ASPM core wants.
+	 */
+	if (!bridge || pcie_capability_read_word(bridge, PCI_EXP_LNKCTL, &ctl) ||
+	    !(ctl & PCI_EXP_LNKCTL_ASPM_L1))
+		return;
+
+	/* The substates can be switched in sysfs without a chip restart */
+	r8168_mac_ocp_modify(tp, 0xe092, 0x00ff,
+			     rtl_l1ss_enabled(tp) ? BIT(2) : 0);
+	pcie_capability_set_word(pdev, PCI_EXP_LNKCTL, PCI_EXP_LNKCTL_ASPM_L1);
+}
+
+static void rtl_l1_forbid(struct rtl8169_private *tp)
+{
+	pcie_capability_clear_word(tp->pci_dev, PCI_EXP_LNKCTL,
+				   PCI_EXP_LNKCTL_ASPM_L1);
+}
+
+static void rtl_l1_busy(struct rtl8169_private *tp, int pkts)
+{
+	unsigned long flags;
+	int sum;
+
+	if (pkts <= 0 || !READ_ONCE(tp->l1_managed))
+		return;
+
+	/* Even at full speed most polls handle only a few packets, so what
+	 * counts is the sum over all queues.
+	 */
+	sum = atomic_add_return(pkts, &tp->l1_pkts);
+	if (READ_ONCE(tp->l1_held))
+		return;
+
+	if (time_after(jiffies, READ_ONCE(tp->l1_window) +
+				msecs_to_jiffies(RTL_L1_BUSY_MS))) {
+		WRITE_ONCE(tp->l1_window, jiffies);
+		atomic_set(&tp->l1_pkts, pkts);
+		sum = pkts;
+	}
+	if (pkts < RTL_L1_BUSY_POLL && sum < RTL_L1_BUSY_PKTS)
+		return;
+
+	spin_lock_irqsave(&tp->l1_lock, flags);
+	if (tp->l1_managed && !tp->l1_held) {
+		rtl_l1_forbid(tp);
+		WRITE_ONCE(tp->l1_held, true);
+		atomic_set(&tp->l1_pkts, 0);
+		mod_timer(&tp->l1_timer,
+			  jiffies + msecs_to_jiffies(RTL_L1_BUSY_MS));
+	}
+	spin_unlock_irqrestore(&tp->l1_lock, flags);
+}
+
+static void rtl_l1_timer(struct timer_list *t)
+{
+	struct rtl8169_private *tp = timer_container_of(tp, t, l1_timer);
+	unsigned long flags;
+
+	spin_lock_irqsave(&tp->l1_lock, flags);
+	if (tp->l1_managed && tp->l1_held) {
+		if (atomic_xchg(&tp->l1_pkts, 0) >= RTL_L1_IDLE_PKTS) {
+			/* again, in case L1 was switched on during traffic */
+			rtl_l1_forbid(tp);
+			mod_timer(&tp->l1_timer,
+				  jiffies + msecs_to_jiffies(RTL_L1_BUSY_MS));
+		} else {
+			rtl_l1_allow(tp);
+			WRITE_ONCE(tp->l1_window, jiffies);
+			WRITE_ONCE(tp->l1_held, false);
+		}
+	}
+	spin_unlock_irqrestore(&tp->l1_lock, flags);
+}
+
+static void rtl_l1_manage(struct rtl8169_private *tp, bool enable)
+{
+	unsigned long flags;
+
+	if (!rtl_is_8127atf(tp) || !tp->aspm_manageable)
+		return;
+
+	spin_lock_irqsave(&tp->l1_lock, flags);
+	WRITE_ONCE(tp->l1_managed, enable);
+	if (!enable && tp->l1_held) {
+		rtl_l1_allow(tp);
+		WRITE_ONCE(tp->l1_held, false);
+	}
+	spin_unlock_irqrestore(&tp->l1_lock, flags);
+
+	if (!enable)
+		timer_delete_sync(&tp->l1_timer);
+}
+
 static void rtl_hw_aspm_clkreq_enable(struct rtl8169_private *tp, bool enable)
 {
 	u8 val8;
@@ -4489,9 +4606,13 @@ static void rtl8127atf_hw_config(struct rtl8169_private *tp)
 
 static void rtl_hw_start_8127a(struct rtl8169_private *tp)
 {
-	rtl_set_def_aspm_entry_latency(tp);
-	if (rtl_is_8127atf(tp))
+	if (rtl_is_8127atf(tp)) {
+		/* L0 7us, L1 64us: fewer L1 entries between packets */
+		rtl_set_aspm_entry_latency(tp, 0x37);
 		rtl8127atf_ephy_init(tp);
+	} else {
+		rtl_set_def_aspm_entry_latency(tp);
+	}
 	rtl_hw_start_8125_common(tp);
 
 	/* select RTL8127a new TX desc format */
@@ -5838,6 +5959,7 @@ static int rtl8169_poll(struct napi_struct *napi, int budget)
 
 	/* rtl8169_poll() is used only when there is a single RX ring. */
 	work_done = rtl_rx(dev, tp, &tp->rx_ring[0], budget, napi);
+	rtl_l1_busy(tp, work_done);
 
 	if (work_done < budget) {
 		/* At least the RTL8125B stops receiving after running out of
@@ -5932,6 +6054,8 @@ static int r8169_phy_connect(struct rtl8169_private *tp)
 
 static void rtl8169_down(struct rtl8169_private *tp)
 {
+	rtl_l1_manage(tp, false);
+
 	disable_work_sync(&tp->wk.work);
 	/* Clear all task flags */
 	bitmap_zero(tp->wk.flags, RTL_FLAG_MAX);
@@ -5970,6 +6094,8 @@ static void rtl8169_up(struct rtl8169_private *tp)
 	rtl_reset_work(tp);
 
 	phy_start(tp->phydev);
+
+	rtl_l1_manage(tp, true);
 }
 
 static int rtl8169_close(struct net_device *dev)
@@ -6670,6 +6796,7 @@ static int rtl8169_poll_msix_rx(struct napi_struct *napi, int budget)
 	if (message_id < tp->num_rx_rings)
 		work_done += rtl_rx(dev, tp, &tp->rx_ring[message_id],
 				    budget, napi);
+	rtl_l1_busy(tp, work_done);
 
 	if (work_done < budget && napi_complete_done(napi, work_done))
 		rtl8169_enable_hw_interrupt_msix(tp, message_id);
@@ -6681,13 +6808,16 @@ static int rtl8169_poll_msix_tx(struct napi_struct *napi, int budget)
 {
 	struct net_device *dev = napi->dev;
 	struct rtl8169_private *tp;
+	u32 dirty_tx;
 
 	tp = netdev_priv(dev);
+	dirty_tx = tp->dirty_tx;
 
 	/* Currently r8169 only supports a single Tx ring.
 	 * Therefore, we don't need a per-ring Tx processing loop here.
 	 */
 	rtl_tx(dev, tp, budget);
+	rtl_l1_busy(tp, tp->dirty_tx - dirty_tx);
 
 	if (budget && napi_complete_done(napi, 0))
 		rtl8169_enable_hw_interrupt_msix(tp, (int)(napi - tp->rtl8169_napi));
@@ -6815,14 +6945,17 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 
 	if (rtl_is_8127atf(tp)) {
 		tp->fw_name = FIRMWARE_8127ATF_1;
-		/* L1 stays off (disabled above), but link/l1_aspm can turn it
-		 * on even if the BIOS left it off for this slot. Not L1.1/L1.2:
-		 * with them the chip drops off the bus. Not naming clock PM
-		 * switches it off on purpose: it makes leaving L1 so slow that
-		 * the Rx FIFO overflows.
+		/* L1 stays off (disabled above), but link/l1_aspm and
+		 * link/l1_1_aspm can turn L1 and L1.1 on even if the BIOS left
+		 * them off for this slot. L1.1 needs a slot with a working
+		 * CLKREQ#, without one the chip drops off the bus. Not L1.2:
+		 * a burst that reaches a sleeping link loses packets. Not
+		 * naming clock PM switches it off on purpose: it makes leaving
+		 * L1 so slow that the Rx FIFO overflows.
 		 */
 		if (tp->aspm_manageable)
-			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1);
+			pci_enable_link_state(pdev, PCIE_LINK_STATE_L1 |
+						    PCIE_LINK_STATE_L1_1);
 	}
 
 	tp->dash_type = rtl_get_dash_type(tp);
@@ -6861,6 +6994,8 @@ static int rtl_init_one(struct pci_dev *pdev, const struct pci_device_id *ent)
 		rtl8169_init_rss(tp);
 
 	INIT_WORK(&tp->wk.work, rtl_task);
+	spin_lock_init(&tp->l1_lock);
+	timer_setup(&tp->l1_timer, rtl_l1_timer, 0);
 	disable_work(&tp->wk.work);
 
 	rtl_init_mac_address(tp);

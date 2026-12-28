@@ -10,9 +10,9 @@ can reach deep package sleep states.
 > **Experimental.** Tested on one machine, and long-term stability with L1 enabled is not proven yet. Others
 > have reported lost links and system hangs with L1 on this chip. Have another way into the machine.
 
-> **L1.1 and L1.2 do not work.** On the test machine the card dropped off the PCIe bus within a second of turning them
-> on. Reloading the driver did not bring it back, a reboot did. This driver keeps them off with the kernel's default
-> ASPM policy; do not turn them on with another policy. Plain L1 (`link/l1_aspm`) was not affected.
+> **L1.1 needs a slot with a working CLKREQ#.** Without one, the card dropped off the PCIe bus within a second of
+> turning L1.1 on, and only a reboot brought it back. L1.1 is off by default (`link/l1_1_aspm`) and is not checked for
+> you. L1.2 is kept off with the kernel's default ASPM policy: it lost packets when a burst reached a sleeping link.
 
 > **Keep clock power management off while L1 is on** (`link/clkpm`, the default here). With both on, the card lost
 > received packets and receiving fell from 8.7 to 2.7 Gbit/s on the test machine.
@@ -23,7 +23,10 @@ can reach deep package sleep states.
 - PCIe PHY values, SerDes reset, Rx FIFO thresholds, Rx DMA burst and read request size as in `r8127`.
 - PCIe receive FIFO protection off at 5G and 10G.
 - Chip reset on every link-up, and no runtime suspend while the interface is up.
-- L1 stays off by default, but `link/l1_aspm` can turn it on even if the BIOS left it off.
+- L1 and L1.1 stay off by default, but `link/l1_aspm` and `link/l1_1_aspm` can turn them on even if the BIOS left them
+  off.
+- While packets flow, the card's own ASPM L1 bit is off; 10 ms after traffic slows down it is on again. Otherwise the
+  link sleeps between packets and the Rx FIFO overflows (2.8 instead of 8.7 Gbit/s with L1.1 on the test machine).
 - Realtek's LTR latency fix (netdev, 2026-12-18).
 - Checksum offload and TSO with Realtek's new Tx descriptor format (netdev, 2026-12-18), also on interfaces with a
   jumbo MTU and for bridged guest traffic. Off by default.
@@ -61,6 +64,9 @@ To allow L1, write the setting and read it back:
 echo 1 > /sys/bus/pci/devices/<address>/link/l1_aspm
 cat /sys/bus/pci/devices/<address>/link/l1_aspm
 ```
+
+The same works for L1.1 with `link/l1_1_aspm`, if the slot supports it. While there is traffic, `lspci` shows L1
+disabled on the card; that is the driver, and the setting is kept.
 
 To use checksum offload and TSO:
 
